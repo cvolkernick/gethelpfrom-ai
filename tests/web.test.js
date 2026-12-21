@@ -349,6 +349,13 @@ test("canon versions come from the git files", () => {
     assert.equal(git.status, 0, git.stderr)
     assert.equal(live.files[name].git_blob, git.stdout.trim())
   }
+  const canonSrc = readFileSync(path.join(root, "lib/canon.js"), "utf8")
+  assert.match(canonSrc, /from "\.\.\/questions\.json"/)
+  const cfg = readFileSync(path.join(root, "next.config.ts"), "utf8")
+  assert.match(cfg, /outputFileTracingIncludes/)
+  assert.match(cfg, /questions\.json/)
+  const loaded = loadCanon()
+  assert.equal(loaded.questions.version, live.versions.questions)
   const ui = [
     readFileSync(path.join(root, "components/Funnel.tsx"), "utf8"),
     readFileSync(path.join(root, "app/page.tsx"), "utf8"),
