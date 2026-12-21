@@ -7,9 +7,10 @@ import { canonReport, loadCanon, productRoot } from "../lib/canon.js"
 import { buildDigestFromSession } from "../lib/digest.js"
 import { sendOpsSummary } from "../lib/email.js"
 import { classifyEscape, ESCAPE_LIMITS, screenEscapeText } from "../lib/escape.js"
-import { act, createSession, view } from "../lib/funnel.js"
+import { act, createSession, sampledStage3Ids, STAGE3_CARD_CAP, view } from "../lib/funnel.js"
 import { coldStartIds, scoreSession } from "../lib/score.js"
-import { commitLead, loadSession, resetStore, saveSession } from "../lib/store.js"
+import { canViewAdmin } from "../lib/admin.js"
+import { commitLead, listLeads, loadSession, resetStore, saveSession, submissionCounts } from "../lib/store.js"
 
 const MAYA = {
   eob_still_cant_tell_what_we_owe: "thats_me",
@@ -141,7 +142,11 @@ test("funnel is taps until stage 4, then rank, then email", () => {
     }
     session = act(canon, session, { type: "continue" })
   }
-  while (session.cursor.startsWith("stage3:") && guard++ < 80) {
+  while ((session.cursor.startsWith("stage3:") || session.cursor === "checkpoint") && guard++ < 80) {
+    if (session.cursor === "checkpoint") {
+      session = act(canon, session, { type: "keep-refining" })
+      continue
+    }
     assert.equal(view(canon, session).escape, false)
     const choices = view(canon, session).choices.map((c) => c.id)
     assert.deepEqual(choices, ["thats_me", "sort_of", "not_me"])
@@ -362,6 +367,215 @@ test("canon versions come from the git files", () => {
   ].join("\n")
   assert.equal(ui.includes("Money & bills"), false)
   assert.equal(ui.includes("Which areas feel heaviest"), false)
+})
+
+function reachStage3(canon, { track = "personal", bucket = "money_bills", subs = 3 } = {}) {
+  let session = createSession()
+  session = act(canon, session, { type: "continue" })
+  session = act(canon, session, { type: "choose", id: track })
+  session = act(canon, session, { type: "continue" })
+  session = act(canon, session, { type: "toggle-bucket", id: bucket })
+  session = act(canon, session, { type: "continue" })
+  session = throughContext(canon, session)
+  while (session.cursor.startsWith("stage2:")) {
+    const bucketId = session.cursor.slice("stage2:".length)
+    for (const sub of canon.questions.stage2.subs[bucketId].slice(0, subs)) {
+      session = act(canon, session, { type: "toggle-sub", id: sub.id })
+    }
+    session = act(canon, session, { type: "continue" })
+  }
+  return session
+}
+
+test("progress counter is visible and names Stage 3 scenarios", () => {
+  const canon = loadCanon()
+  let session = createSession()
+  const landing = view(canon, session)
+  assert.equal(landing.progress.stageLabel, "Start")
+  assert.match(landing.progress.counter, /^Step 1 of /)
+  session = reachStage3(canon)
+  assert.equal(session.cursor.startsWith("stage3:"), true)
+  const first = view(canon, session)
+  assert.equal(first.progress.stageLabel, "Stage 3 · Scenarios")
+  assert.match(first.progress.counter, /^Scenario 1 of \d+$/)
+  assert.ok(first.progress.stage3Total >= 8)
+  session = act(canon, session, { type: "tap", response: "thats_me" })
+  const second = view(canon, session)
+  assert.match(second.progress.counter, /^Scenario 2 of \d+$/)
+  assert.ok(second.progress.ratio > first.progress.ratio)
+  assert.ok(first.progress.ratio > 0)
+})
+
+test("mid-flow checkpoint can drill in early or keep refining", () => {
+  const canon = loadCanon()
+  let session = reachStage3(canon)
+  let answered = 0
+  let guard = 0
+  while (session.cursor.startsWith("stage3:") && guard++ < 40) {
+    session = act(canon, session, { type: "tap", response: "thats_me" })
+    answered += 1
+    if (session.cursor === "checkpoint") break
+  }
+  assert.equal(session.cursor, "checkpoint")
+  assert.ok(answered >= 4)
+  const preview = view(canon, session)
+  assert.equal(preview.title, "Here's what's already standing out — do any of these sound interesting?")
+  assert.deepEqual(
+    preview.choices.map((c) => c.label),
+    ["Drill into these now", "Keep answering to refine"],
+  )
+  assert.ok(preview.cards.length >= 1 && preview.cards.length <= 3)
+  assert.match(preview.progress.counter, /^Scenario \d+ of \d+$/)
+
+  const drilled = act(canon, session, { type: "drill-in" })
+  assert.equal(drilled.cursor, "stage4")
+  assert.ok(view(canon, drilled).cards.length >= 1)
+  assert.equal(drilled.earlyExit, true)
+
+  let refined = act(canon, session, { type: "keep-refining" })
+  assert.equal(refined.cursor.startsWith("stage3:"), true)
+  assert.equal(refined.refineMore, true)
+  const later = view(canon, refined)
+  assert.equal(later.seeShortlist, true)
+  refined = act(canon, refined, { type: "see-shortlist" })
+  assert.equal(refined.cursor, "stage4")
+})
+
+test("business budget labels stay readable without changing option ids", () => {
+  const canon = loadCanon()
+  const budget = canon.questions.context.items.find((item) => item.id === "budget")
+  assert.deepEqual(budget.options, ["<200/mo", "200-750", "750-2k", "2k+", "project"])
+  let session = createSession()
+  session = act(canon, session, { type: "continue" })
+  session = act(canon, session, { type: "choose", id: "business" })
+  session = act(canon, session, { type: "continue" })
+  session = act(canon, session, { type: "toggle-bucket", id: "leads" })
+  session = act(canon, session, { type: "continue" })
+  let guard = 0
+  while (session.cursor !== "ctx:budget" && guard++ < 20) {
+    if (session.cursor === "ctx:hours") session = act(canon, session, { type: "choose", id: "6-10" })
+    session = act(canon, session, { type: session.cursor === "ctx:hours" ? "continue" : "skip" })
+  }
+  assert.equal(session.cursor, "ctx:budget")
+  const labels = Object.fromEntries(view(canon, session).choices.map((c) => [c.id, c.label]))
+  assert.equal(labels.project, "One-time project fee")
+  assert.equal(labels["<200/mo"], "<$200/mo")
+  assert.equal(labels["200-750"], "$200–$750/mo")
+  assert.equal(labels["750-2k"], "$750–$2k/mo")
+  assert.equal(labels["2k+"], "$2k+/mo")
+  session = act(canon, session, { type: "choose", id: "project" })
+  assert.equal(session.context.budget, "project")
+})
+
+test("stage 5 rank rows use an explicit Must-have / Nice-to-have switch", () => {
+  const ui = readFileSync(new URL("../components/Funnel.tsx", import.meta.url), "utf8")
+  assert.match(ui, /className="tag-switch"/)
+  assert.match(ui, /aria-pressed=\{row\.tag === "must_have"\}/)
+  assert.match(ui, /aria-pressed=\{row\.tag === "nice_to_have"\}/)
+  assert.match(ui, /Must-have/)
+  assert.match(ui, /Nice-to-have/)
+  assert.equal(ui.includes('row.tag === "must_have" ? "nice_to_have" : "must_have"'), false)
+
+  const canon = loadCanon()
+  let session = reachStage3(canon, { subs: 1 })
+  let guard = 0
+  while ((session.cursor.startsWith("stage3:") || session.cursor === "checkpoint") && guard++ < 40) {
+    if (session.cursor === "checkpoint") {
+      session = act(canon, session, { type: "drill-in" })
+      break
+    }
+    session = act(canon, session, { type: "tap", response: "thats_me" })
+  }
+  if (session.cursor === "analyzing") session = act(canon, session, { type: "advance" })
+  assert.equal(session.cursor, "stage4")
+  session = act(canon, session, { type: "continue" })
+  assert.equal(session.cursor, "stage5")
+  const first = view(canon, session).rank[0]
+  assert.equal(first.tag, "must_have")
+  session = act(canon, session, { type: "tag", id: first.id, tag: "nice_to_have" })
+  assert.equal(view(canon, session).rank[0].tag, "nice_to_have")
+  for (const row of view(canon, session).rank) {
+    session = act(canon, session, { type: "tag", id: row.id, tag: "nice_to_have" })
+  }
+  const blocked = view(canon, session)
+  assert.equal(blocked.canPrimary, false)
+  assert.equal(blocked.footnote, "Mark at least one as a must-have to continue.")
+  assert.match(ui, /Mark at least one as a must-have to continue\./)
+  session = act(canon, session, { type: "tag", id: first.id, tag: "must_have" })
+  assert.equal(view(canon, session).rank[0].tag, "must_have")
+  assert.equal(view(canon, session).canPrimary, true)
+})
+
+test("admin submissions stay locked without a verified owner identity", async () => {
+  assert.equal(canViewAdmin({ verified: false, reason: "missing_header" }), false)
+  assert.equal(canViewAdmin({ verified: true, kind: "key", appVisibility: "private" }), false)
+  assert.equal(canViewAdmin({ verified: true, kind: "person", appVisibility: "public" }), false)
+  assert.equal(canViewAdmin({ verified: true, kind: "person", appVisibility: "team", teamRole: "member" }), false)
+  assert.equal(canViewAdmin({ verified: true, kind: "person", appVisibility: "private" }), true)
+  assert.equal(canViewAdmin({ verified: true, kind: "person", appVisibility: "team", teamRole: "admin" }), true)
+
+  const page = readFileSync(new URL("../app/admin/page.tsx", import.meta.url), "utf8")
+  const route = readFileSync(new URL("../app/api/admin/submissions/route.ts", import.meta.url), "utf8")
+  assert.match(page, /canViewAdmin/)
+  assert.match(page, /Submissions are locked/)
+  assert.equal(page.includes("ADMIN_PASSWORD"), false)
+  assert.equal(page.includes('type="password"'), false)
+  assert.match(route, /canViewAdmin/)
+  assert.match(route, /401/)
+
+  await resetStore()
+  const older = {
+    session_id: "00000000-0000-4000-8000-000000000701",
+    completed_at: "2026-09-11T03:40:00Z",
+    contact: { name: "Older Lead", email: "older@example.com", phone: null, consent: true },
+    tracks: ["personal"],
+    ranked: [{ rank: 1, solution_id: "eob_explainer", tag: "must_have" }],
+  }
+  const newer = {
+    ...older,
+    session_id: "00000000-0000-4000-8000-000000000702",
+    completed_at: "2026-09-12T03:40:00Z",
+    contact: { name: "Newer Lead", email: "newer@example.com", phone: "555-0100", consent: true },
+  }
+  await commitLead(older)
+  await commitLead(newer)
+  await saveSession(older.session_id, { id: older.session_id }, "production:owner")
+  const leads = await listLeads()
+  assert.equal(leads[0].doc.contact.name, "Newer Lead")
+  assert.equal(leads[1].doc.contact.name, "Older Lead")
+  const counts = await submissionCounts()
+  assert.equal(counts.submissions, 2)
+  assert.equal(counts.sessions, 1)
+})
+
+test("stage 3 caps at 20 cards and samples across selected sub-areas", () => {
+  const canon = loadCanon()
+  let session = createSession()
+  session = act(canon, session, { type: "continue" })
+  session = act(canon, session, { type: "choose", id: "personal" })
+  session = act(canon, session, { type: "continue" })
+  for (const id of ["money_bills", "home_paper", "time_cal"]) {
+    session = act(canon, session, { type: "toggle-bucket", id })
+  }
+  session = act(canon, session, { type: "continue" })
+  session = throughContext(canon, session)
+  while (session.cursor.startsWith("stage2:")) {
+    const bucketId = session.cursor.slice("stage2:".length)
+    for (const sub of canon.questions.stage2.subs[bucketId]) {
+      session = act(canon, session, { type: "toggle-sub", id: sub.id })
+    }
+    session = act(canon, session, { type: "continue" })
+  }
+  const ids = sampledStage3Ids(canon, session)
+  assert.equal(STAGE3_CARD_CAP, 20)
+  assert.equal(ids.length, 20)
+  const subs = new Set(
+    ids.map((id) => canon.scenarios.scenarios.find((sc) => sc.id === id)?.sub).filter(Boolean),
+  )
+  assert.ok(subs.size >= 6)
+  assert.equal(session.cursor.startsWith("stage3:"), true)
+  assert.equal(view(canon, session).progress.stage3Total, 20)
+  assert.match(view(canon, session).progress.counter, /^Scenario 1 of 20$/)
 })
 
 test("pre-launch noindex: X-Robots-Tag header, robots meta, robots.txt disallow", () => {

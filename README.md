@@ -22,6 +22,8 @@ This first hosted deploy is a **private** Grok Build app for the owner's own val
 
 Sessions, lead digests, and the 14-day duplicate check persist in the app's Postgres database (`cursor-app.json` + `migrations/`). Local `npm run dev` and tests use PGlite (in-memory under test; `.pglite/` in development). Nothing is written to the OS temp folder.
 
+`/admin` lists submissions for the signed-in owner. Grok Build supplies a verified identity header on private and team apps, so this page does not use an app password. It fails closed for unsigned, public, API-key, and non-admin team viewers.
+
 Copy `.env.example` for optional preview mail. Ops mail uses `GETHELPFROM_OPS_EMAIL` and Resend. With Resend or `XAI_API_KEY` unset, the 5-stage funnel, session save/resume, shortlist, and digest capture still work: leads are stored, resume links are returned, the escape hatch keeps the deterministic shortlist, and nothing is auto-accepted.
 
 Git files win. Do not copy questions into a CMS.

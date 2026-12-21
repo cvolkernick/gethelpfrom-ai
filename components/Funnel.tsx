@@ -33,6 +33,16 @@ type Model = {
   canPrimary: boolean
   autoAdvanceMs: number
   footnote: string
+  seeShortlist: boolean
+  progress: {
+    stageLabel: string
+    counter: string
+    current: number
+    total: number
+    ratio: number
+    stage3Index: number
+    stage3Total: number
+  }
 }
 
 const KEY = "gethelpfrom.session.v1"
@@ -160,6 +170,15 @@ export default function Funnel({ canon, resumeId }: { canon: Canon; resumeId?: s
 
   return (
     <main className="shell">
+      <div className="progress" aria-label={`${model.progress.stageLabel}. ${model.progress.counter}`}>
+        <div className="progress-meta">
+          <span>{model.progress.stageLabel}</span>
+          <span>{model.progress.counter}</span>
+        </div>
+        <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(model.progress.ratio * 100)}>
+          <div className="progress-fill" style={{ width: `${Math.round(model.progress.ratio * 100)}%` }} />
+        </div>
+      </div>
       <p className="kicker">{model.kicker}</p>
       <h1>{model.title}</h1>
       {model.prompt && model.kind !== "contact" ? <p className="prompt">{model.prompt}</p> : null}
@@ -187,9 +206,11 @@ export default function Funnel({ canon, resumeId }: { canon: Canon; resumeId?: s
               <h2>{card.label}</h2>
               {card.pattern ? <p>{card.pattern}</p> : null}
               {card.why ? <p className="why">{card.why}</p> : null}
-              <button type="button" className="textish" onClick={() => dispatch({ type: "reject", id: card.id })}>
-                Not relevant
-              </button>
+              {model.kind === "stage4" ? (
+                <button type="button" className="textish" onClick={() => dispatch({ type: "reject", id: card.id })}>
+                  Not relevant
+                </button>
+              ) : null}
             </article>
           ))}
         </div>
@@ -210,14 +231,24 @@ export default function Funnel({ canon, resumeId }: { canon: Canon; resumeId?: s
                 <button type="button" className="mini" onClick={() => dispatch({ type: "move", id: row.id, dir: "down" })} disabled={row.index === row.count - 1}>
                   Down
                 </button>
-                <button
-                  type="button"
-                  className="tag"
-                  aria-pressed={row.tag === "must_have"}
-                  onClick={() => dispatch({ type: "tag", id: row.id, tag: row.tag === "must_have" ? "nice_to_have" : "must_have" })}
-                >
-                  {row.tag === "must_have" ? "Must-have" : "Nice-to-have"}
-                </button>
+                <div className="tag-switch" role="group" aria-label={`Priority for ${row.label}`}>
+                  <button
+                    type="button"
+                    className="tag"
+                    aria-pressed={row.tag === "must_have"}
+                    onClick={() => dispatch({ type: "tag", id: row.id, tag: "must_have" })}
+                  >
+                    Must-have
+                  </button>
+                  <button
+                    type="button"
+                    className="tag"
+                    aria-pressed={row.tag === "nice_to_have"}
+                    onClick={() => dispatch({ type: "tag", id: row.id, tag: "nice_to_have" })}
+                  >
+                    Nice-to-have
+                  </button>
+                </div>
               </div>
             </li>
           ))}
@@ -317,7 +348,14 @@ export default function Funnel({ canon, resumeId }: { canon: Canon; resumeId?: s
           Show more
         </button>
       ) : null}
-      {model.footnote && model.footnote !== "Show more" ? <p className="footnote">{model.footnote}</p> : null}
+      {model.footnote && model.footnote !== "Show more" && model.kind !== "stage5" ? (
+        <p className="footnote">{model.footnote}</p>
+      ) : null}
+      {model.seeShortlist ? (
+        <button type="button" className="textish shortlist-now" onClick={() => dispatch({ type: "see-shortlist" })}>
+          See my shortlist now
+        </button>
+      ) : null}
       <div className={model.layout === "sticky" ? "bar sticky" : "bar"}>
         {model.layout === "sticky"
           ? model.choices.map((choice) => (
@@ -340,6 +378,9 @@ export default function Funnel({ canon, resumeId }: { canon: Canon; resumeId?: s
           <button type="button" className="primary" disabled={!model.canPrimary} onClick={() => dispatch({ type: "continue" })}>
             {model.primary}
           </button>
+        ) : null}
+        {model.kind === "stage5" && !model.canPrimary ? (
+          <p className="continue-hint">Mark at least one as a must-have to continue.</p>
         ) : null}
         {model.kind === "contact" ? (
           <button type="button" className="primary" disabled={sending} onClick={() => void sendList()}>
