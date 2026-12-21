@@ -332,8 +332,10 @@ test("session ids cannot escape the store", async () => {
   await assert.rejects(() => saveSession("../secrets", { id: "../secrets" }))
   assert.equal(await loadSession("../secrets"), null)
   const id = crypto.randomUUID()
-  await saveSession(id, { id, ok: true })
-  assert.equal((await loadSession(id)).ok, true)
+  await saveSession(id, { id, ok: true }, "production:owner-a")
+  assert.equal((await loadSession(id, "production:owner-a")).ok, true)
+  assert.equal(await loadSession(id, "production:owner-b"), null)
+  await assert.rejects(() => saveSession(id, { id, ok: false }, "production:owner-b"))
 })
 
 test("canon versions come from the git files", () => {
