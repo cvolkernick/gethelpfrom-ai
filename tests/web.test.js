@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync } from "node:fs"
-import os from "node:os"
+import { readFileSync } from "node:fs"
 import path from "node:path"
 import test from "node:test"
 import { canonReport, loadCanon, productRoot } from "../lib/canon.js"
@@ -10,7 +9,7 @@ import { sendOpsSummary } from "../lib/email.js"
 import { classifyEscape, ESCAPE_LIMITS, screenEscapeText } from "../lib/escape.js"
 import { act, createSession, view } from "../lib/funnel.js"
 import { coldStartIds, scoreSession } from "../lib/score.js"
-import { commitLead, loadSession, saveSession } from "../lib/store.js"
+import { commitLead, loadSession, resetStore, saveSession } from "../lib/store.js"
 
 const MAYA = {
   eob_still_cant_tell_what_we_owe: "thats_me",
@@ -233,13 +232,14 @@ test("cold start shows three track defaults", () => {
 })
 
 test("escape hatch re-prompts once and does not replace the shortlist", async () => {
+  await resetStore()
   const session = createSession()
   const again = screenEscapeText(session, "too short")
   assert.equal(again.ok, false)
   const kept = screenEscapeText(again.session, "x")
   assert.equal(kept.ok, true)
   const id = session.id
-  const env = { XAI_API_KEY: "test", GETHELPFROM_DATA_DIR: mkdtempSync(path.join(os.tmpdir(), "ghf-esc-")) }
+  const env = { XAI_API_KEY: "test" }
   let calls = 0
   const fetchImpl = async (_url, opts) => {
     calls += 1
@@ -255,9 +255,18 @@ test("escape hatch re-prompts once and does not replace the shortlist", async ()
   const second = await classifyEscape({ text: "None of these fit my shop", sessionId: id, env, fetchImpl })
   assert.equal(second.reason, "cap")
   assert.equal(calls, 1)
+  const quiet = await classifyEscape({
+    text: "None of these fit my shop",
+    sessionId: crypto.randomUUID(),
+    env: {},
+  })
+  assert.equal(quiet.called, false)
+  assert.equal(quiet.reason, "unconfigured")
+  assert.equal(quiet.keptDeterministic, true)
 })
 
 test("digest validates and emails summary_md once per 14 days", async () => {
+  await resetStore()
   const canon = loadCanon()
   const scored = scoreSession(MAYA, {
     scoring: canon.scoring,
@@ -286,13 +295,11 @@ test("digest validates and emails summary_md once per 14 days", async () => {
   assert.equal(built.ok, true, JSON.stringify(built.errors || built.error))
   assert.match(built.digest.summary_md, /No auto-accept/)
   assert.equal(/guaranteed roi|set and forget|automate everything/i.test(built.digest.summary_md), false)
-  const dir = mkdtempSync(path.join(os.tmpdir(), "ghf-leads-"))
-  const env = { GETHELPFROM_DATA_DIR: dir }
-  const first = commitLead(built.digest, env)
-  const second = commitLead(
-    { ...built.digest, session_id: "00000000-0000-4000-8000-000000000622" },
-    env,
-  )
+  const first = await commitLead(built.digest)
+  const second = await commitLead({
+    ...built.digest,
+    session_id: "00000000-0000-4000-8000-000000000622",
+  })
   assert.equal(first.deduped, false)
   assert.equal(first.auto_accept, false)
   assert.equal(second.deduped, true)
@@ -316,15 +323,17 @@ test("digest validates and emails summary_md once per 14 days", async () => {
   assert.equal(quiet.emailed, false)
   const storeSrc = readFileSync(new URL("../lib/store.js", import.meta.url), "utf8")
   assert.equal(storeSrc.includes("auto_accept: true"), false)
+  assert.equal(storeSrc.includes("os.tmpdir"), false)
+  assert.equal(storeSrc.includes("GETHELPFROM_DATA_DIR"), false)
 })
 
-test("session ids cannot escape the data directory", () => {
-  const env = { GETHELPFROM_DATA_DIR: mkdtempSync(path.join(os.tmpdir(), "ghf-sess-")) }
-  assert.throws(() => saveSession("../secrets", { id: "../secrets" }, env))
-  assert.equal(loadSession("../secrets", env), null)
+test("session ids cannot escape the store", async () => {
+  await resetStore()
+  await assert.rejects(() => saveSession("../secrets", { id: "../secrets" }))
+  assert.equal(await loadSession("../secrets"), null)
   const id = crypto.randomUUID()
-  saveSession(id, { id, ok: true }, env)
-  assert.equal(loadSession(id, env).ok, true)
+  await saveSession(id, { id, ok: true })
+  assert.equal((await loadSession(id)).ok, true)
 })
 
 test("canon versions come from the git files", () => {

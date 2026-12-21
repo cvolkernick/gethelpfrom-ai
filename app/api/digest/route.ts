@@ -17,7 +17,7 @@ export async function POST(req: Request) {
   const built = buildDigestFromSession(loadCanon(), body.session)
   if (!built.ok || !built.digest) return NextResponse.json(built, { status: 400 })
   const digest = built.digest
-  const stored = commitLead(digest)
+  const stored = await commitLead(digest)
   const email = stored.deduped
     ? { emailed: false, reason: "deduped" }
     : await sendOpsSummary({ summaryMd: digest.summary_md })

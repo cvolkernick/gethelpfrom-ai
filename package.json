@@ -4,14 +4,16 @@
   "type": "module",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && node scripts/migrate.mjs",
     "start": "next start",
-    "test": "node --test tests/web.test.js"
+    "test": "GETHELPFROM_STORE=memory node --test tests/web.test.js"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",
     "next": "^15.5.4",
+    "pg": "^8.23.1",
     "react": "^19.1.1",
     "react-dom": "^19.1.1"
   },

@@ -17,7 +17,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: "Email is required." }, { status: 400 })
   }
   try {
-    saveSession(session.id, session)
+    await saveSession(session.id, session)
   } catch {
     return NextResponse.json({ ok: false }, { status: 400 })
   }

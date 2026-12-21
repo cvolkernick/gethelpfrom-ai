@@ -5,7 +5,7 @@ export const runtime = "nodejs"
 
 export async function GET(req: Request) {
   const id = new URL(req.url).searchParams.get("id") || ""
-  const session = loadSession(id)
+  const session = await loadSession(id)
   if (!session) return NextResponse.json({ ok: false }, { status: 404 })
   return NextResponse.json({ ok: true, session })
 }
@@ -20,7 +20,7 @@ export async function POST(req: Request) {
   const id = body.session?.id
   if (!id || !body.session) return NextResponse.json({ ok: false }, { status: 400 })
   try {
-    saveSession(id, body.session)
+    await saveSession(id, body.session)
   } catch {
     return NextResponse.json({ ok: false }, { status: 400 })
   }

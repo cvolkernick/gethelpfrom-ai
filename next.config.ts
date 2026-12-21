@@ -12,6 +12,7 @@ function sha(name: string): string {
 
 const nextConfig: NextConfig = {
   outputFileTracingRoot: appRoot,
+  serverExternalPackages: ["@electric-sql/pglite"],
   // Pre-launch: keep every route out of search indexes (meta tag is in layout.tsx).
   async headers() {
     return [{ source: "/:path*", headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }] }]
